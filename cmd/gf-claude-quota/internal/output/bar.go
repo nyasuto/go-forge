@@ -1,3 +1,4 @@
+// Package output formats usage data for terminals, status lines and notifications.
 package output
 
 import (
