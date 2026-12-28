@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -206,13 +207,12 @@ func TestApplyFilter(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.json)
 			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+				t.Fatalf("exit code %d, stderr: %s", code, stderr)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
 			}
 		})
 	}
@@ -301,13 +301,12 @@ func TestIterator(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.json)
 			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+				t.Fatalf("exit code %d, stderr: %s", code, stderr)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
 			}
 		})
 	}
@@ -343,8 +342,7 @@ func TestIteratorErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, _, _ := runFilter(t, tt.filter, tt.json)
 			if code != 1 {
 				t.Errorf("expected exit code 1, got %d", code)
 			}
@@ -441,13 +439,12 @@ func TestLength(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.json)
 			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+				t.Fatalf("exit code %d, stderr: %s", code, stderr)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
 			}
 		})
 	}
@@ -468,8 +465,7 @@ func TestLengthErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, _, _ := runFilter(t, tt.filter, tt.json)
 			if code != 1 {
 				t.Errorf("expected exit code 1, got %d", code)
 			}
@@ -518,13 +514,12 @@ func TestPipe(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.json)
 			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+				t.Fatalf("exit code %d, stderr: %s", code, stderr)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
 			}
 		})
 	}
@@ -550,8 +545,7 @@ func TestApplyFilterErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, _, _ := runFilter(t, tt.filter, tt.json)
 			if code != 1 {
 				t.Errorf("expected exit code 1, got %d", code)
 			}
@@ -560,24 +554,22 @@ func TestApplyFilterErrors(t *testing.T) {
 }
 
 func TestInvalidJSON(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := processReader(strings.NewReader("not json"), mustParseFilter(t, "."), outputOptions{}, &stdout, &stderr)
+	code, _, stderr := runFilter(t, ".", "not json")
 	if code != 1 {
 		t.Errorf("expected exit code 1, got %d", code)
 	}
-	if !strings.Contains(stderr.String(), "invalid JSON") {
-		t.Errorf("expected 'invalid JSON' in stderr, got %q", stderr.String())
+	if !strings.Contains(stderr, "invalid JSON") {
+		t.Errorf("expected 'invalid JSON' in stderr, got %q", stderr)
 	}
 }
 
 func TestEmptyInput(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := processReader(strings.NewReader(""), mustParseFilter(t, "."), outputOptions{}, &stdout, &stderr)
+	code, stdout, stderr := runFilter(t, ".", "")
 	if code != 0 {
 		t.Errorf("expected exit code 0 for empty input, got %d", code)
 	}
-	if stdout.String() != "" || stderr.String() != "" {
-		t.Errorf("expected no output, got stdout %q, stderr %q", stdout.String(), stderr.String())
+	if stdout != "" || stderr != "" {
+		t.Errorf("expected no output, got stdout %q, stderr %q", stdout, stderr)
 	}
 }
 
@@ -703,15 +695,53 @@ func TestRunMultipleFiles(t *testing.T) {
 	}
 }
 
+// TestRunContinuesAfterBadFile checks that later files are still read, and that their success
+// does not hide an earlier failure.
+func TestRunContinuesAfterBadFile(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.json")
+	good := filepath.Join(dir, "good.json")
+	for file, content := range map[string]string{broken: "{\"v\":1}\n{", good: `{"v":2}`} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name    string
+		first   string
+		wantOut string
+		wantErr string
+	}{
+		{name: "broken JSON", first: broken, wantOut: "1\n2\n", wantErr: broken + ": value 2: invalid JSON"},
+		{name: "stdin between files", first: "-", wantOut: "0\n2\n", wantErr: "(standard input): value 2"},
+		{name: "missing file", first: filepath.Join(dir, "missing.json"), wantOut: "2\n", wantErr: "missing.json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{".v", tt.first, good}, strings.NewReader("{\"v\":0}\n{"), &stdout, &stderr)
+			if code != 1 {
+				t.Errorf("exit code: got %d, want 1", code)
+			}
+			if stdout.String() != tt.wantOut {
+				t.Errorf("stdout: got %q, want %q", stdout.String(), tt.wantOut)
+			}
+			if !strings.Contains(stderr.String(), tt.wantErr) {
+				t.Errorf("stderr: got %q, want it to contain %q", stderr.String(), tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestLargeJSON(t *testing.T) {
 	input := `{"data":{"nested":{"value":999}}}`
-	var stdout, stderr bytes.Buffer
-	code := processReader(strings.NewReader(input), mustParseFilter(t, ".data.nested.value"), outputOptions{}, &stdout, &stderr)
+	code, stdout, _ := runFilter(t, ".data.nested.value", input)
 	if code != 0 {
 		t.Fatalf("exit code %d", code)
 	}
-	if strings.TrimSpace(stdout.String()) != "999" {
-		t.Errorf("got %q", stdout.String())
+	if strings.TrimSpace(stdout) != "999" {
+		t.Errorf("got %q", stdout)
 	}
 }
 
@@ -770,13 +800,12 @@ func TestKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.json)
 			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+				t.Fatalf("exit code %d, stderr: %s", code, stderr)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
 			}
 		})
 	}
@@ -795,8 +824,7 @@ func TestKeysErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, _, _ := runFilter(t, tt.filter, tt.json)
 			if code != 1 {
 				t.Errorf("expected exit code 1, got %d", code)
 			}
@@ -839,13 +867,12 @@ func TestValues(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.json)
 			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+				t.Fatalf("exit code %d, stderr: %s", code, stderr)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
 			}
 		})
 	}
@@ -863,8 +890,7 @@ func TestValuesErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, _, _ := runFilter(t, tt.filter, tt.json)
 			if code != 1 {
 				t.Errorf("expected exit code 1, got %d", code)
 			}
@@ -973,13 +999,12 @@ func TestSelect(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.json), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.json)
 			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+				t.Fatalf("exit code %d, stderr: %s", code, stderr)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
 			}
 		})
 	}
@@ -992,6 +1017,7 @@ func TestSelectErrors(t *testing.T) {
 	}{
 		{name: "empty select", filter: "select()"},
 		{name: "invalid value in select", filter: `select(.x == abc)`},
+		{name: "text after the value", filter: `select(.x == 1 and .y == 2)`},
 	}
 
 	for _, tt := range tests {
@@ -1050,9 +1076,9 @@ func TestJSONLines(t *testing.T) {
 	}{
 		{
 			name:    "one value per line",
-			input:   "{\"kind\":\"buy\"}\n{\"kind\":\"borrow\"}\n",
+			input:   "{\"kind\":\"start\"}\n{\"kind\":\"stop\"}\n",
 			filter:  ".kind",
-			wantOut: "\"buy\"\n\"borrow\"\n",
+			wantOut: "\"start\"\n\"stop\"\n",
 		},
 		{
 			name:    "select across lines",
@@ -1108,23 +1134,42 @@ func TestJSONLines(t *testing.T) {
 			wantOut:  "1\n3\n",
 			wantErr:  "cannot index",
 		},
+		{
+			name:     "error names the position of the value",
+			input:    "{\"v\":1}\n[]\n{\"v\":",
+			filter:   ".v",
+			wantCode: 1,
+			wantOut:  "1\n",
+			wantErr:  "(standard input): value 2: cannot index array with key \"v\"\ngf-jq: (standard input): value 3: invalid JSON",
+		},
+		{
+			name:    "missing parent reads as null",
+			input:   "{\"u\":{\"n\":[1]}}\n{\"u\":null}\n{}\n",
+			filter:  ".u.n[0]",
+			wantOut: "1\nnull\nnull\n",
+		},
+		{
+			name:    "select keeps values whose parent is missing",
+			input:   "{\"u\":{\"n\":\"a\"},\"id\":1}\n{\"u\":null,\"id\":2}\n{\"id\":3}\n",
+			filter:  `select(.u.n != "a") | .id`,
+			wantOut: "2\n3\n",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := processReader(strings.NewReader(tt.input), mustParseFilter(t, tt.filter), outputOptions{}, &stdout, &stderr)
+			code, stdout, stderr := runFilter(t, tt.filter, tt.input)
 			if code != tt.wantCode {
-				t.Errorf("exit code: got %d, want %d (stderr: %s)", code, tt.wantCode, stderr.String())
+				t.Errorf("exit code: got %d, want %d (stderr: %s)", code, tt.wantCode, stderr)
 			}
-			if stdout.String() != tt.wantOut {
-				t.Errorf("stdout: got %q, want %q", stdout.String(), tt.wantOut)
+			if stdout != tt.wantOut {
+				t.Errorf("stdout: got %q, want %q", stdout, tt.wantOut)
 			}
-			if tt.wantErr == "" && stderr.String() != "" {
-				t.Errorf("unexpected stderr: %q", stderr.String())
+			if tt.wantErr == "" && stderr != "" {
+				t.Errorf("unexpected stderr: %q", stderr)
 			}
-			if !strings.Contains(stderr.String(), tt.wantErr) {
-				t.Errorf("stderr: got %q, want it to contain %q", stderr.String(), tt.wantErr)
+			if !strings.Contains(stderr, tt.wantErr) {
+				t.Errorf("stderr: got %q, want it to contain %q", stderr, tt.wantErr)
 			}
 		})
 	}
@@ -1132,13 +1177,13 @@ func TestJSONLines(t *testing.T) {
 
 // TestStreaming checks that a result is printed before the input ends, as `gf-tail -f | gf-jq` needs.
 func TestStreaming(t *testing.T) {
-	stages := mustParseFilter(t, ".v")
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan int, 1)
 	go func() {
-		code := processReader(inR, stages, outputOptions{}, outW, io.Discard)
+		code := run([]string{".v"}, inR, outW, io.Discard)
 		outW.Close()
+		inR.Close() // if run returned early, fail the pending write below instead of blocking it
 		done <- code
 	}()
 
@@ -1173,7 +1218,7 @@ func TestStreaming(t *testing.T) {
 func TestReadError(t *testing.T) {
 	r := io.MultiReader(strings.NewReader("{\"v\":1}\n"), iotest.ErrReader(errors.New("disk failure")))
 	var stdout, stderr bytes.Buffer
-	code := processReader(r, mustParseFilter(t, ".v"), outputOptions{}, &stdout, &stderr)
+	code := run([]string{".v"}, r, &stdout, &stderr)
 	if code != 1 {
 		t.Errorf("exit code: got %d, want 1", code)
 	}
@@ -1182,6 +1227,185 @@ func TestReadError(t *testing.T) {
 	}
 	if want := "read error: disk failure"; !strings.Contains(stderr.String(), want) {
 		t.Errorf("stderr: got %q, want it to contain %q", stderr.String(), want)
+	}
+}
+
+// TestNumbersKeepTheirDigits guards against reading numbers as float64, which silently changes
+// integers above 2^53 and rejects values such as 1e999.
+func TestNumbersKeepTheirDigits(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter string
+		input  string
+		want   string
+	}{
+		{name: "large integer", filter: ".", input: "9007199254740993", want: "9007199254740993\n"},
+		{name: "large integer inside an array", filter: ".", input: "[1234567890123456789]", want: "[\n  1234567890123456789\n]\n"},
+		{name: "spelling is kept", filter: ".[]", input: "[1.0,1.10,1e2,-0]", want: "1.0\n1.10\n1e2\n-0\n"},
+		{name: "beyond the float64 range", filter: ".", input: "1\n1e999\n3", want: "1\n1e999\n3\n"},
+		{name: "select == tells large integers apart", filter: "select(. == 9007199254740993)", input: "9007199254740992\n9007199254740993", want: "9007199254740993\n"},
+		{name: "select > tells large integers apart", filter: "select(. > 12345678901234567890)", input: "12345678901234567890\n12345678901234567891", want: "12345678901234567891\n"},
+		{name: "select compares by value, not spelling", filter: "select(. == 100)", input: "100\n100.0\n1e2\n101", want: "100\n100.0\n1e2\n"},
+		{name: "select orders values beyond the float64 range", filter: "select(. > 5)", input: "1e999\n-1e999", want: "1e999\n"},
+		{name: "length of a large negative integer", filter: "length", input: "-9007199254740993", want: "9007199254740993\n"},
+		{name: "select on a computed length", filter: "length | select(. >= 2)", input: "[1]\n[1,2]", want: "2\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runFilter(t, tt.filter, tt.input)
+			if code != 0 || stderr != "" {
+				t.Errorf("exit code %d, stderr: %q", code, stderr)
+			}
+			if stdout != tt.want {
+				t.Errorf("got %q, want %q", stdout, tt.want)
+			}
+		})
+	}
+}
+
+// failingWriter accepts the first n bytes, then fails like a full disk.
+type failingWriter struct{ n int }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if len(p) > w.n {
+		written := w.n
+		w.n = 0
+		return written, errors.New("disk full")
+	}
+	w.n -= len(p)
+	return len(p), nil
+}
+
+// TestWriteError covers each kind of result, since `gf-jq ... > file` must not report success for a cut-off file.
+func TestWriteError(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  []string
+		value string
+	}{
+		{name: "object", args: []string{"."}, value: `{"a":1}`},
+		{name: "compact object", args: []string{"-c", "."}, value: `{"a":1}`},
+		{name: "string", args: []string{"."}, value: `"a"`},
+		{name: "raw string", args: []string{"-r", "."}, value: `"a"`},
+		{name: "number", args: []string{"."}, value: `1`},
+		{name: "null", args: []string{"."}, value: `null`},
+		{name: "boolean", args: []string{"."}, value: `true`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			input := strings.Repeat(tt.value+"\n", 3)
+			code := run(tt.args, strings.NewReader(input), &failingWriter{n: 1}, &stderr)
+			if code != 1 {
+				t.Errorf("exit code: got %d, want 1", code)
+			}
+			if want := "gf-jq: write error: disk full\n"; stderr.String() != want {
+				t.Errorf("stderr: got %q, want %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
+// TestWriteErrorStopsAllFiles checks that no more input is read once the output is broken.
+func TestWriteErrorStopsAllFiles(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.json")
+	if err := os.WriteFile(file, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	stdin := strings.NewReader("1")
+	code := run([]string{".", file, "-"}, stdin, &failingWriter{n: 1}, &stderr)
+	if code != 1 {
+		t.Errorf("exit code: got %d, want 1", code)
+	}
+	if want := "gf-jq: write error: disk full\n"; stderr.String() != want {
+		t.Errorf("stderr: got %q, want %q", stderr.String(), want)
+	}
+	if stdin.Len() == 0 {
+		t.Error("stdin was read after the output failed")
+	}
+}
+
+// TestCompare lists, for each pair of values, the operators that hold.
+func TestCompare(t *testing.T) {
+	tests := []struct {
+		name  string
+		left  string
+		right string
+		want  string
+	}{
+		{name: "string before", left: `"2024-01-15"`, right: `"2024-02-01"`, want: "!= < <="},
+		{name: "string after", left: `"b"`, right: `"a"`, want: "!= > >="},
+		{name: "string equal", left: `"a"`, right: `"a"`, want: "== >= <="},
+		{name: "null and null", left: `null`, right: `null`, want: "=="},
+		{name: "null and number", left: `null`, right: `1`, want: "!="},
+		{name: "number and null", left: `1`, right: `null`, want: "!="},
+		{name: "number and string", left: `1`, right: `"1"`, want: "!="},
+		{name: "integers", left: `9`, right: `10`, want: "!= < <="},
+		{name: "negative integers", left: `-9`, right: `-10`, want: "!= > >="},
+		{name: "negative and positive", left: `-10`, right: `9`, want: "!= < <="},
+		{name: "zero spellings", left: `-0`, right: `0.0e5`, want: "== >= <="},
+		{name: "zero and small", left: `0`, right: `1e-400`, want: "!= < <="},
+		{name: "same value, other spelling", left: `120`, right: `1.20E+2`, want: "== >= <="},
+		{name: "same small value, other spelling", left: `0.0012`, right: `12e-4`, want: "== >= <="},
+		{name: "prefix digits", left: `0.12`, right: `0.123`, want: "!= < <="},
+		{name: "digits beyond float64", left: `1700000000.123456789`, right: `1700000000.123456780`, want: "!= > >="},
+		{name: "integer and fraction beyond float64", left: `9007199254740993`, right: `9007199254740992.0`, want: "!= > >="},
+		{name: "exponents beyond float64", left: `1e400`, right: `1e500`, want: "!= < <="},
+		{name: "negative exponents beyond float64", left: `-1e400`, right: `-1e500`, want: "!= > >="},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, op := range []string{"==", "!=", ">", "<", ">=", "<="} {
+				code, stdout, stderr := runFilter(t, "select(. "+op+" "+tt.right+")", tt.left)
+				if code != 0 {
+					t.Fatalf("%s: exit code %d, stderr: %s", op, code, stderr)
+				}
+				if stdout != "" {
+					got = append(got, op)
+				}
+			}
+			if strings.Join(got, " ") != tt.want {
+				t.Errorf("%s ? %s: got %q, want %q", tt.left, tt.right, strings.Join(got, " "), tt.want)
+			}
+		})
+	}
+}
+
+func TestCompareBooleans(t *testing.T) {
+	for filter, want := range map[string]string{
+		"select(. == true)": "true\n",
+		"select(. != true)": "false\n",
+	} {
+		if _, stdout, _ := runFilter(t, filter, "true false"); stdout != want {
+			t.Errorf("%s: got %q, want %q", filter, stdout, want)
+		}
+	}
+	if code, _, stderr := runFilter(t, "select(. > false)", "true"); code != 1 || !strings.Contains(stderr, "cannot compare booleans") {
+		t.Errorf("ordering booleans: exit code %d, stderr %q", code, stderr)
+	}
+}
+
+// TestCompareHugeNumber keeps the cost of a comparison in line with the length of the input:
+// a quadratic conversion would take minutes here instead of milliseconds.
+func TestCompareHugeNumber(t *testing.T) {
+	huge := strings.Repeat("7", 10_000_000)
+	done := make(chan string, 1)
+	go func() {
+		_, stdout, _ := runFilter(t, "select(. > 5)", huge)
+		done <- stdout
+	}()
+	select {
+	case stdout := <-done:
+		if stdout != huge+"\n" {
+			t.Error("the number was dropped or changed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("comparison did not finish in 10 seconds")
 	}
 }
 
@@ -1201,27 +1425,38 @@ func TestOutputFlags(t *testing.T) {
 		{name: "compact keeps string quotes", args: []string{"-c", "."}, stdin: `"x"`, want: "\"x\"\n"},
 		{name: "compact JSON Lines round trip", args: []string{"-c", "select(.v > 1)"}, stdin: "{\"v\":1}\n{\"v\":2}\n{\"v\":3}\n", want: "{\"v\":2}\n{\"v\":3}\n"},
 		{name: "raw and compact together", args: []string{"-r", "-c", ".[]"}, stdin: `["a",{"b":"c"}]`, want: "a\n{\"b\":\"c\"}\n"},
+		{name: "HTML characters are not escaped", args: []string{"-c", "."}, stdin: `{"u":"a=1&b=<2>"}`, want: "{\"u\":\"a=1&b=<2>\"}\n"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run(tt.args, strings.NewReader(tt.stdin), &stdout, &stderr)
-			if code != 0 {
-				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+			file := filepath.Join(t.TempDir(), "input.json")
+			if err := os.WriteFile(file, []byte(tt.stdin), 0o600); err != nil {
+				t.Fatal(err)
 			}
-			if stdout.String() != tt.want {
-				t.Errorf("got %q, want %q", stdout.String(), tt.want)
+			// stdin and file arguments take separate paths through run
+			for source, args := range map[string][]string{
+				"stdin": tt.args,
+				"file":  append(slices.Clone(tt.args), file),
+			} {
+				var stdout, stderr bytes.Buffer
+				code := run(args, strings.NewReader(tt.stdin), &stdout, &stderr)
+				if code != 0 {
+					t.Fatalf("%s: exit code %d, stderr: %s", source, code, stderr.String())
+				}
+				if stdout.String() != tt.want {
+					t.Errorf("%s: got %q, want %q", source, stdout.String(), tt.want)
+				}
 			}
 		})
 	}
 }
 
-func mustParseFilter(t *testing.T, filter string) [][]token {
+// runFilter runs gf-jq with a single filter argument, reading input from stdin.
+// Tests go through run so that they keep working when the functions behind it change.
+func runFilter(t *testing.T, filter, input string) (code int, stdout, stderr string) {
 	t.Helper()
-	stages, err := parseFilter(filter)
-	if err != nil {
-		t.Fatalf("parseFilter(%q): %v", filter, err)
-	}
-	return stages
+	var out, errOut bytes.Buffer
+	code = run([]string{filter}, strings.NewReader(input), &out, &errOut)
+	return code, out.String(), errOut.String()
 }
