@@ -1,3 +1,4 @@
+// Package api is a client for the Claude usage API.
 package api
 
 import (
@@ -53,7 +54,7 @@ func (c *Client) FetchUsage(token string) (*UsageResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sending request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

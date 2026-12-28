@@ -1,3 +1,4 @@
+// Package credentials finds and refreshes the Claude OAuth token.
 package credentials
 
 import (

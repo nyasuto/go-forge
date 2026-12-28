@@ -1,3 +1,4 @@
+// Package setup registers gf-claude-quota in Claude Code settings.
 package setup
 
 import (
@@ -22,7 +23,7 @@ type SetupOptions struct {
 	DryRun   bool
 }
 
-// settingsPath returns the path to ~/.claude/settings.json.
+// SettingsPath returns the path to ~/.claude/settings.json.
 // Exported for testing via variable override.
 var SettingsPath = func() string {
 	home, err := os.UserHomeDir()

@@ -1,3 +1,4 @@
+// Package cache stores usage responses on disk.
 package cache
 
 import (
@@ -93,7 +94,7 @@ func (fc *FileCache) Set(usage *api.UsageResponse) error {
 		return fmt.Errorf("writing cache: %w", err)
 	}
 	if err := os.Rename(tmp, fc.path()); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return fmt.Errorf("renaming cache: %w", err)
 	}
 

@@ -2,19 +2,20 @@
 
 ## プロジェクト概要
 
-UNIXコマンドをGoで再実装する学習プロジェクト。Ralph Loopによる自律量産開発。
+UNIXコマンドをGoで再実装する学習プロジェクト。使い方は `README.md`、未着手の作業は GitHub Issues にある。
+`docs/archive/` は過去の記録なので、現状の根拠や作業の指示として使わない。
 
 ## ディレクトリ構成
 
 ```
 goforge/
 ├── CLAUDE.md          # このファイル（プロジェクトルール + サイン）
-├── prd.md             # 要件定義 + タスクリスト（チェックボックス）
-├── progress.md        # 完了タスクのログ
-├── prompt.md          # Ralph Loop用プロンプト
-├── ralph.sh           # Ralph Loop実行スクリプト
+├── README.md          # ツール一覧と使い方
 ├── Makefile           # ビルド・テスト・品質チェック
+├── integration_test.sh # ツールをパイプでつなぐテスト（先に make build）
 ├── go.work            # Go workspace
+├── .github/go-version # CI で使う Go の版
+├── docs/archive/      # 役目を終えた文書
 └── cmd/
     └── gf-xxx/        # 各ツール（独立モジュール）
         ├── go.mod
@@ -34,12 +35,17 @@ cd cmd/gf-xxx && go build -o gf-xxx .
 # 全ツールテスト・品質チェック（プロジェクトルートで実行）
 make test
 make quality
+
+# パイプ連携テスト（ビルド済みのバイナリを使う）
+make build && bash integration_test.sh
 ```
+
+Go を上げるときは `.github/go-version`、`go.work`、各ツールの `go.mod` を合わせて直す。
 
 ## コミットポリシー
 
 - mainブランチに直接コミットしてよい
-- Conventional Commits形式: `feat(gf-xxx): Tier N 実装`
+- Conventional Commits形式: `feat(gf-xxx): 変更内容`
 - 1タスク完了ごとに1コミット
 - `git add .` でOK
 
@@ -64,4 +70,4 @@ make quality
 
 ## サイン（次回の自分への注意書き）
 
-<!-- Ralph Loopの各ループで学んだことをここに追記する -->
+<!-- 作業で学んだことをここに追記する -->
