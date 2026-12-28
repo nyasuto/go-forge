@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math/big"
 	"os"
 	"sort"
 	"strconv"
@@ -58,28 +57,39 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	exitCode := 0
+	if len(files) == 0 {
+		files = []string{"-"}
+	}
 
-	if len(files) == 0 || (len(files) == 1 && files[0] == "-") {
-		if code := processReader(stdin, "(standard input)", stages, opts, stdout, stderr); code != 0 {
-			exitCode = code
+	exitCode := 0
+	for _, file := range files {
+		in, name, err := openInput(file, stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "gf-jq: %v\n", err)
+			exitCode = 1
+			continue
 		}
-	} else {
-		for _, file := range files {
-			f, err := os.Open(file)
-			if err != nil {
-				fmt.Fprintf(stderr, "gf-jq: %v\n", err)
-				exitCode = 1
-				continue
-			}
-			if code := processReader(f, file, stages, opts, stdout, stderr); code != 0 {
-				exitCode = code
-			}
-			f.Close()
+		code, writeErr := processReader(in, name, stages, opts, stdout, stderr)
+		_ = in.Close()       // opened only for reading, so nothing can be lost here
+		if writeErr != nil { // the output is already cut off, so reading more files is pointless
+			fmt.Fprintf(stderr, "gf-jq: write error: %v\n", writeErr)
+			return 1
+		}
+		if code != 0 {
+			exitCode = code
 		}
 	}
 
 	return exitCode
+}
+
+// openInput opens a file argument, where "-" means stdin, and returns its name for error messages
+func openInput(file string, stdin io.Reader) (io.ReadCloser, string, error) {
+	if file == "-" {
+		return io.NopCloser(stdin), "(standard input)", nil
+	}
+	f, err := os.Open(file)
+	return f, file, err
 }
 
 // token types for filter expression
@@ -293,6 +303,7 @@ func parseSelectCondition(s string) (*selectCond, error) {
 
 // parseLiteral parses a JSON literal written in a filter
 func parseLiteral(s string) (any, error) {
+	// Decode stops after the first value, so text after it has to be rejected here
 	if !json.Valid([]byte(s)) {
 		return nil, errors.New("not a JSON value")
 	}
@@ -340,17 +351,18 @@ type outputOptions struct {
 // processReader applies the filter to each JSON value in r, printing results as each value is read.
 // name says where r comes from, for error messages.
 // A filter error skips only that value; invalid JSON stops reading, since the next value cannot be located.
-func processReader(r io.Reader, name string, stages [][]token, opts outputOptions, stdout, stderr io.Writer) int {
-	exitCode := 0
+// Both are printed to stderr and give exit code 1. A failure to write results is returned as writeErr instead,
+// because the caller has to stop altogether.
+func processReader(r io.Reader, name string, stages [][]token, opts outputOptions, stdout, stderr io.Writer) (exitCode int, writeErr error) {
 	dec := newDecoder(r)
 	for n := 1; ; n++ {
 		var input any
 		if err := dec.Decode(&input); err != nil {
 			if err == io.EOF {
-				return exitCode
+				return exitCode, nil
 			}
 			fmt.Fprintf(stderr, "gf-jq: %s: value %d: %s: %v\n", name, n, decodeErrorKind(err), err)
-			return 1
+			return 1, nil
 		}
 
 		results, err := applyPipeline(input, stages)
@@ -362,8 +374,7 @@ func processReader(r io.Reader, name string, stages [][]token, opts outputOption
 
 		for _, result := range results {
 			if err := writeResult(stdout, result, opts); err != nil {
-				fmt.Fprintf(stderr, "gf-jq: write error: %v\n", err)
-				return 1
+				return 1, err
 			}
 		}
 	}
@@ -474,7 +485,8 @@ func applyStage(data any, tokens []token) ([]any, error) {
 	return results, nil
 }
 
-// applyFunc applies a built-in function to a value
+// applyFunc applies a built-in function to a value.
+// A function that returns a number must return a json.Number (see newDecoder), for example with intNumber.
 func applyFunc(name string, data any) (any, error) {
 	switch name {
 	case "length":
@@ -596,104 +608,108 @@ func isTruthy(v any) bool {
 	return true
 }
 
-// compareValues compares two values with the given operator
+// compareValues compares two values with the given operator.
+// Values of different types are unequal and have no order.
 func compareValues(left any, op string, right any) (bool, error) {
-	// Handle null comparisons
-	if left == nil && right == nil {
-		switch op {
-		case "==":
-			return true, nil
-		case "!=":
-			return false, nil
-		default:
-			return false, nil
+	switch l := left.(type) {
+	case nil:
+		if right == nil {
+			return op == "==", nil
 		}
-	}
-	if left == nil || right == nil {
-		switch op {
-		case "==":
-			return false, nil
-		case "!=":
-			return true, nil
-		default:
-			return false, nil
+	case json.Number:
+		if r, ok := right.(json.Number); ok {
+			return matchesOrder(compareNumbers(l, r), op)
 		}
-	}
-
-	// Numeric comparison
-	lNum, lOk := left.(json.Number)
-	rNum, rOk := right.(json.Number)
-	if lOk && rOk {
-		return matchesOrder(compareNumbers(lNum, rNum), op), nil
-	}
-
-	// String comparison
-	lStr, lSok := left.(string)
-	rStr, rSok := right.(string)
-	if lSok && rSok {
-		return matchesOrder(strings.Compare(lStr, rStr), op), nil
-	}
-
-	// Bool comparison (== and != only)
-	lBool, lBok := left.(bool)
-	rBool, rBok := right.(bool)
-	if lBok && rBok {
-		switch op {
-		case "==":
-			return lBool == rBool, nil
-		case "!=":
-			return lBool != rBool, nil
-		default:
-			return false, fmt.Errorf("cannot compare booleans with %s", op)
+	case string:
+		if r, ok := right.(string); ok {
+			return matchesOrder(strings.Compare(l, r), op)
 		}
-	}
-
-	// Type mismatch
-	switch op {
-	case "==":
-		return false, nil
-	case "!=":
-		return true, nil
+	case bool:
+		if r, ok := right.(bool); ok {
+			switch op {
+			case "==":
+				return l == r, nil
+			case "!=":
+				return l != r, nil
+			default:
+				return false, fmt.Errorf("cannot compare booleans with %s", op)
+			}
+		}
+	case []any, map[string]any:
+		// comparing contents is not supported, so these are unequal to everything
 	default:
-		return false, nil
+		// Not a type that newDecoder produces, such as an int returned by a built-in function.
+		// Fail loudly, since treating it as a mismatch would silently drop every value.
+		return false, fmt.Errorf("internal error: cannot compare %T", left)
 	}
+	return op == "!=", nil
 }
 
 // matchesOrder reports whether op holds for a comparison result (negative, zero or positive)
-func matchesOrder(order int, op string) bool {
+func matchesOrder(order int, op string) (bool, error) {
 	switch op {
 	case "==":
-		return order == 0
+		return order == 0, nil
 	case "!=":
-		return order != 0
+		return order != 0, nil
 	case ">":
-		return order > 0
+		return order > 0, nil
 	case "<":
-		return order < 0
+		return order < 0, nil
 	case ">=":
-		return order >= 0
+		return order >= 0, nil
 	case "<=":
-		return order <= 0
+		return order <= 0, nil
 	default:
-		return false
+		return false, fmt.Errorf("internal error: unknown operator %q", op)
 	}
 }
 
-// compareNumbers orders two numbers by value. Two integers compare exactly at any size;
-// a number with a fraction or an exponent compares with float64 precision.
+// compareNumbers orders two numbers by value, without rounding. It works on the digits as text,
+// because converting them would lose precision (float64) or take quadratic time (math/big).
 func compareNumbers(a, b json.Number) int {
-	aInt, aOk := new(big.Int).SetString(a.String(), 10)
-	bInt, bOk := new(big.Int).SetString(b.String(), 10)
-	if aOk && bOk {
-		return aInt.Cmp(bInt)
+	x, y := parseDecimal(a), parseDecimal(b)
+	if x.sign != y.sign {
+		return cmp.Compare(x.sign, y.sign)
 	}
-	// The only possible error is a value out of range, which comes back as an infinity and still orders correctly.
-	aFloat, _ := a.Float64()
-	bFloat, _ := b.Float64()
-	return cmp.Compare(aFloat, bFloat)
+	return x.sign * cmp.Or(cmp.Compare(x.point, y.point), strings.Compare(x.digits, y.digits))
 }
 
-// writeResult writes one result followed by a newline. All output goes through here, so that
+// decimal is a number in the form sign * 0.digits * 10^point. Digits have no zeros at either end,
+// so equal values have equal fields: 120 and 1.2e2 are both {1, "12", 3}, and zero is {0, "", 0}.
+type decimal struct {
+	sign   int // -1, 0 or 1
+	digits string
+	point  int64
+}
+
+func parseDecimal(n json.Number) decimal {
+	s, negative := strings.CutPrefix(n.String(), "-")
+	mantissa, exponent := s, ""
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mantissa, exponent = s[:i], s[i+1:]
+	}
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	all := whole + fraction
+	digits := strings.TrimLeft(all, "0")
+	if digits == "" {
+		return decimal{}
+	}
+
+	d := decimal{sign: 1, digits: strings.TrimRight(digits, "0")}
+	if negative {
+		d.sign = -1
+	}
+	if exponent != "" {
+		// An exponent that does not fit comes back as the nearest value that does.
+		// 62 bits leave room for the addition below.
+		d.point, _ = strconv.ParseInt(exponent, 10, 62)
+	}
+	d.point += int64(len(whole) - (len(all) - len(digits)))
+	return d
+}
+
+// writeResult writes one result followed by a newline. All results go through here, so that
 // a failed write is reported instead of leaving a cut-off file behind a successful exit code.
 func writeResult(w io.Writer, v any, opts outputOptions) error {
 	if s, ok := v.(string); ok && opts.raw {

@@ -714,12 +714,13 @@ func TestRunContinuesAfterBadFile(t *testing.T) {
 		wantErr string
 	}{
 		{name: "broken JSON", first: broken, wantOut: "1\n2\n", wantErr: broken + ": value 2: invalid JSON"},
+		{name: "stdin between files", first: "-", wantOut: "0\n2\n", wantErr: "(standard input): value 2"},
 		{name: "missing file", first: filepath.Join(dir, "missing.json"), wantOut: "2\n", wantErr: "missing.json"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run([]string{".v", tt.first, good}, strings.NewReader(""), &stdout, &stderr)
+			code := run([]string{".v", tt.first, good}, strings.NewReader("{\"v\":0}\n{"), &stdout, &stderr)
 			if code != 1 {
 				t.Errorf("exit code: got %d, want 1", code)
 			}
@@ -1016,6 +1017,7 @@ func TestSelectErrors(t *testing.T) {
 	}{
 		{name: "empty select", filter: "select()"},
 		{name: "invalid value in select", filter: `select(.x == abc)`},
+		{name: "text after the value", filter: `select(.x == 1 and .y == 2)`},
 	}
 
 	for _, tt := range tests {
@@ -1262,14 +1264,16 @@ func TestNumbersKeepTheirDigits(t *testing.T) {
 	}
 }
 
-// failingWriter accepts the first n writes, then fails like a full disk.
+// failingWriter accepts the first n bytes, then fails like a full disk.
 type failingWriter struct{ n int }
 
 func (w *failingWriter) Write(p []byte) (int, error) {
-	if w.n == 0 {
-		return 0, errors.New("disk full")
+	if len(p) > w.n {
+		written := w.n
+		w.n = 0
+		return written, errors.New("disk full")
 	}
-	w.n--
+	w.n -= len(p)
 	return len(p), nil
 }
 
@@ -1301,6 +1305,107 @@ func TestWriteError(t *testing.T) {
 				t.Errorf("stderr: got %q, want %q", stderr.String(), want)
 			}
 		})
+	}
+}
+
+// TestWriteErrorStopsAllFiles checks that no more input is read once the output is broken.
+func TestWriteErrorStopsAllFiles(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.json")
+	if err := os.WriteFile(file, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	stdin := strings.NewReader("1")
+	code := run([]string{".", file, "-"}, stdin, &failingWriter{n: 1}, &stderr)
+	if code != 1 {
+		t.Errorf("exit code: got %d, want 1", code)
+	}
+	if want := "gf-jq: write error: disk full\n"; stderr.String() != want {
+		t.Errorf("stderr: got %q, want %q", stderr.String(), want)
+	}
+	if stdin.Len() == 0 {
+		t.Error("stdin was read after the output failed")
+	}
+}
+
+// TestCompare lists, for each pair of values, the operators that hold.
+func TestCompare(t *testing.T) {
+	tests := []struct {
+		name  string
+		left  string
+		right string
+		want  string
+	}{
+		{name: "string before", left: `"2024-01-15"`, right: `"2024-02-01"`, want: "!= < <="},
+		{name: "string after", left: `"b"`, right: `"a"`, want: "!= > >="},
+		{name: "string equal", left: `"a"`, right: `"a"`, want: "== >= <="},
+		{name: "null and null", left: `null`, right: `null`, want: "=="},
+		{name: "null and number", left: `null`, right: `1`, want: "!="},
+		{name: "number and null", left: `1`, right: `null`, want: "!="},
+		{name: "number and string", left: `1`, right: `"1"`, want: "!="},
+		{name: "integers", left: `9`, right: `10`, want: "!= < <="},
+		{name: "negative integers", left: `-9`, right: `-10`, want: "!= > >="},
+		{name: "negative and positive", left: `-10`, right: `9`, want: "!= < <="},
+		{name: "zero spellings", left: `-0`, right: `0.0e5`, want: "== >= <="},
+		{name: "zero and small", left: `0`, right: `1e-400`, want: "!= < <="},
+		{name: "same value, other spelling", left: `120`, right: `1.20E+2`, want: "== >= <="},
+		{name: "same small value, other spelling", left: `0.0012`, right: `12e-4`, want: "== >= <="},
+		{name: "prefix digits", left: `0.12`, right: `0.123`, want: "!= < <="},
+		{name: "digits beyond float64", left: `1700000000.123456789`, right: `1700000000.123456780`, want: "!= > >="},
+		{name: "integer and fraction beyond float64", left: `9007199254740993`, right: `9007199254740992.0`, want: "!= > >="},
+		{name: "exponents beyond float64", left: `1e400`, right: `1e500`, want: "!= < <="},
+		{name: "negative exponents beyond float64", left: `-1e400`, right: `-1e500`, want: "!= > >="},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, op := range []string{"==", "!=", ">", "<", ">=", "<="} {
+				code, stdout, stderr := runFilter(t, "select(. "+op+" "+tt.right+")", tt.left)
+				if code != 0 {
+					t.Fatalf("%s: exit code %d, stderr: %s", op, code, stderr)
+				}
+				if stdout != "" {
+					got = append(got, op)
+				}
+			}
+			if strings.Join(got, " ") != tt.want {
+				t.Errorf("%s ? %s: got %q, want %q", tt.left, tt.right, strings.Join(got, " "), tt.want)
+			}
+		})
+	}
+}
+
+func TestCompareBooleans(t *testing.T) {
+	for filter, want := range map[string]string{
+		"select(. == true)": "true\n",
+		"select(. != true)": "false\n",
+	} {
+		if _, stdout, _ := runFilter(t, filter, "true false"); stdout != want {
+			t.Errorf("%s: got %q, want %q", filter, stdout, want)
+		}
+	}
+	if code, _, stderr := runFilter(t, "select(. > false)", "true"); code != 1 || !strings.Contains(stderr, "cannot compare booleans") {
+		t.Errorf("ordering booleans: exit code %d, stderr %q", code, stderr)
+	}
+}
+
+// TestCompareHugeNumber keeps the cost of a comparison in line with the length of the input:
+// a quadratic conversion would take minutes here instead of milliseconds.
+func TestCompareHugeNumber(t *testing.T) {
+	huge := strings.Repeat("7", 10_000_000)
+	done := make(chan string, 1)
+	go func() {
+		_, stdout, _ := runFilter(t, "select(. > 5)", huge)
+		done <- stdout
+	}()
+	select {
+	case stdout := <-done:
+		if stdout != huge+"\n" {
+			t.Error("the number was dropped or changed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("comparison did not finish in 10 seconds")
 	}
 }
 
