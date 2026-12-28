@@ -20,7 +20,7 @@ UNIXコマンドをGoでゼロから再実装するプロジェクト。標準�
 | `gf-tee` | 出力の分岐（stdout + ファイル） |
 | `gf-diff` | ファイル差分（Myers algorithm、カラー・単語diff） |
 | `gf-tree` | ディレクトリツリー表示（サイズ集計対応） |
-| `gf-jq` | JSONプロセッサ（パス・パイプ・select・keys/values） |
+| `gf-jq` | JSONプロセッサ（パス・パイプ・select・keys/values・JSON Lines） |
 | `gf-hexdump` | バイナリ16進ダンプ（カラー色分け） |
 | `gf-claude-quota` | Claude Code使用量モニター（statusLine統合） |
 
@@ -73,6 +73,12 @@ gf-cat access.log | gf-cut -d' ' -f1 | gf-sort | gf-uniq -c | gf-sort -rn | gf-h
 
 # JSON処理
 gf-cat data.json | gf-jq '.users[] | select(.age > 20) | .name'
+
+# JSON Lines（1行1件のJSON）の集計。-r は文字列を引用符なしで出力
+gf-jq -r 'select(.state == "done") | .id' ledger.jsonl | gf-sort | gf-uniq -c
+
+# JSON Lines を絞り込んで JSON Lines のまま保存。-c は1件を1行で出力
+gf-jq -c 'select(.kind == "buy")' ledger.jsonl > buy.jsonl
 
 # ディレクトリサイズ集計
 gf-tree --du -L 2 ./src

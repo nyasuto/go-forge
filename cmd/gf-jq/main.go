@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,6 +23,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("gf-jq", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	showVersion := fs.Bool("version", false, "show version")
+	var opts outputOptions
+	fs.BoolVar(&opts.raw, "r", false, "output strings without quotes or escapes")
+	fs.BoolVar(&opts.compact, "c", false, "output each result on a single line")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -50,7 +54,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	exitCode := 0
 
 	if len(files) == 0 || (len(files) == 1 && files[0] == "-") {
-		if code := processReader(stdin, stages, stdout, stderr); code != 0 {
+		if code := processReader(stdin, stages, opts, stdout, stderr); code != 0 {
 			exitCode = code
 		}
 	} else {
@@ -61,7 +65,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				exitCode = 1
 				continue
 			}
-			if code := processReader(f, stages, stdout, stderr); code != 0 {
+			if code := processReader(f, stages, opts, stdout, stderr); code != 0 {
 				exitCode = code
 			}
 			f.Close()
@@ -301,29 +305,48 @@ func findOperator(s, op string) int {
 	return -1
 }
 
-func processReader(r io.Reader, stages [][]token, stdout, stderr io.Writer) int {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		fmt.Fprintf(stderr, "gf-jq: read error: %v\n", err)
-		return 1
-	}
+// outputOptions controls how results are printed
+type outputOptions struct {
+	raw     bool // print strings without quotes or escapes (-r)
+	compact bool // print arrays and objects on a single line (-c)
+}
 
-	var input any
-	if err := json.Unmarshal(data, &input); err != nil {
-		fmt.Fprintf(stderr, "gf-jq: invalid JSON: %v\n", err)
-		return 1
-	}
+// processReader applies the filter to each JSON value in r, printing results as each value is read.
+// A filter error skips only that value; invalid JSON stops reading, since the next value cannot be located.
+func processReader(r io.Reader, stages [][]token, opts outputOptions, stdout, stderr io.Writer) int {
+	exitCode := 0
+	dec := json.NewDecoder(r)
+	for {
+		var input any
+		if err := dec.Decode(&input); err != nil {
+			if err == io.EOF {
+				return exitCode
+			}
+			fmt.Fprintf(stderr, "gf-jq: %s: %v\n", decodeErrorKind(err), err)
+			return 1
+		}
 
-	results, err := applyPipeline(input, stages)
-	if err != nil {
-		fmt.Fprintf(stderr, "gf-jq: %v\n", err)
-		return 1
-	}
+		results, err := applyPipeline(input, stages)
+		if err != nil {
+			fmt.Fprintf(stderr, "gf-jq: %v\n", err)
+			exitCode = 1
+			continue
+		}
 
-	for _, result := range results {
-		outputJSON(result, stdout)
+		for _, result := range results {
+			outputJSON(result, opts, stdout)
+		}
 	}
-	return 0
+}
+
+// decodeErrorKind tells malformed input apart from a failure to read it
+func decodeErrorKind(err error) string {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "invalid JSON"
+	}
+	return "read error"
 }
 
 // applyPipeline chains pipeline stages, passing each output as input to the next stage
@@ -622,7 +645,7 @@ func toFloat64(v any) (float64, bool) {
 	}
 }
 
-func outputJSON(v any, w io.Writer) {
+func outputJSON(v any, opts outputOptions, w io.Writer) {
 	if v == nil {
 		fmt.Fprintln(w, "null")
 		return
@@ -630,6 +653,10 @@ func outputJSON(v any, w io.Writer) {
 
 	switch val := v.(type) {
 	case string:
+		if opts.raw {
+			fmt.Fprintln(w, val)
+			return
+		}
 		data, _ := json.Marshal(val)
 		fmt.Fprintln(w, string(data))
 	case float64:
@@ -642,6 +669,11 @@ func outputJSON(v any, w io.Writer) {
 	case bool:
 		fmt.Fprintln(w, strconv.FormatBool(val))
 	default:
+		if opts.compact {
+			data, _ := json.Marshal(val)
+			fmt.Fprintln(w, string(data))
+			return
+		}
 		data, _ := json.MarshalIndent(val, "", "  ")
 		fmt.Fprintln(w, string(data))
 	}
