@@ -75,10 +75,10 @@ gf-cat access.log | gf-cut -d' ' -f1 | gf-sort | gf-uniq -c | gf-sort -rn | gf-h
 gf-cat data.json | gf-jq '.users[] | select(.age > 20) | .name'
 
 # JSON Lines（1行1件のJSON）の集計。-r は文字列を引用符なしで出力
-gf-jq -r 'select(.state == "done") | .id' ledger.jsonl | gf-sort | gf-uniq -c
+gf-jq -r 'select(.level == "error") | .code' events.jsonl | gf-sort | gf-uniq -c
 
 # JSON Lines を絞り込んで JSON Lines のまま保存。-c は1件を1行で出力
-gf-jq -c 'select(.kind == "buy")' ledger.jsonl > buy.jsonl
+gf-jq -c 'select(.level == "error")' events.jsonl > errors.jsonl
 
 # ディレクトリサイズ集計
 gf-tree --du -L 2 ./src
@@ -86,6 +86,14 @@ gf-tree --du -L 2 ./src
 # バイナリ解析
 gf-hexdump -n 64 --color binary.dat
 ```
+
+### `gf-jq` の動作
+
+- 入力に並ぶ JSON を 1 件ずつ処理します。空の入力は、何も出さずに成功（終了コード 0）です。
+- フィルターが合わない値は、エラーを出して飛ばし、次へ進みます。壊れた JSON に当たると、そのファイルはそこで止めます。どちらも終了コードは 1 です。
+- 途中のキーがない値や `null` をたどった結果は `null` です。
+- 数値は入力に書かれた桁と書き方のまま出します（`1.0` は `1.0`、`1e2` は `1e2`）。
+- `-r` と `-c` はフィルターより前に、`-r -c` と分けて書きます。
 
 ## ライセンス
 

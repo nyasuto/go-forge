@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"sort"
 	"strconv"
@@ -26,6 +28,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var opts outputOptions
 	fs.BoolVar(&opts.raw, "r", false, "output strings without quotes or escapes")
 	fs.BoolVar(&opts.compact, "c", false, "output each result on a single line")
+
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: gf-jq [-r] [-c] FILTER [FILE...]")
+		fs.PrintDefaults()
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -54,7 +61,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	exitCode := 0
 
 	if len(files) == 0 || (len(files) == 1 && files[0] == "-") {
-		if code := processReader(stdin, stages, opts, stdout, stderr); code != 0 {
+		if code := processReader(stdin, "(standard input)", stages, opts, stdout, stderr); code != 0 {
 			exitCode = code
 		}
 	} else {
@@ -65,7 +72,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				exitCode = 1
 				continue
 			}
-			if code := processReader(f, stages, opts, stdout, stderr); code != 0 {
+			if code := processReader(f, file, stages, opts, stdout, stderr); code != 0 {
 				exitCode = code
 			}
 			f.Close()
@@ -267,8 +274,8 @@ func parseSelectCondition(s string) (*selectCond, error) {
 				return nil, fmt.Errorf("select: invalid left side: %v", err)
 			}
 
-			var val any
-			if err := json.Unmarshal([]byte(right), &val); err != nil {
+			val, err := parseLiteral(right)
+			if err != nil {
 				return nil, fmt.Errorf("select: invalid value %q: %v", right, err)
 			}
 
@@ -282,6 +289,25 @@ func parseSelectCondition(s string) (*selectCond, error) {
 		return nil, fmt.Errorf("select: invalid condition: %v", err)
 	}
 	return &selectCond{filter: filterTokens, op: "", value: nil}, nil
+}
+
+// parseLiteral parses a JSON literal written in a filter
+func parseLiteral(s string) (any, error) {
+	if !json.Valid([]byte(s)) {
+		return nil, errors.New("not a JSON value")
+	}
+	var val any
+	err := newDecoder(strings.NewReader(s)).Decode(&val)
+	return val, err
+}
+
+// newDecoder returns the decoder that all JSON must be read with.
+// Every number becomes a json.Number, which keeps the digits as written: float64 would silently
+// change integers above 2^53. Code that builds or inspects a number must use json.Number too.
+func newDecoder(r io.Reader) *json.Decoder {
+	dec := json.NewDecoder(r)
+	dec.UseNumber()
+	return dec
 }
 
 // findOperator finds operator position, skipping quoted strings
@@ -312,29 +338,33 @@ type outputOptions struct {
 }
 
 // processReader applies the filter to each JSON value in r, printing results as each value is read.
+// name says where r comes from, for error messages.
 // A filter error skips only that value; invalid JSON stops reading, since the next value cannot be located.
-func processReader(r io.Reader, stages [][]token, opts outputOptions, stdout, stderr io.Writer) int {
+func processReader(r io.Reader, name string, stages [][]token, opts outputOptions, stdout, stderr io.Writer) int {
 	exitCode := 0
-	dec := json.NewDecoder(r)
-	for {
+	dec := newDecoder(r)
+	for n := 1; ; n++ {
 		var input any
 		if err := dec.Decode(&input); err != nil {
 			if err == io.EOF {
 				return exitCode
 			}
-			fmt.Fprintf(stderr, "gf-jq: %s: %v\n", decodeErrorKind(err), err)
+			fmt.Fprintf(stderr, "gf-jq: %s: value %d: %s: %v\n", name, n, decodeErrorKind(err), err)
 			return 1
 		}
 
 		results, err := applyPipeline(input, stages)
 		if err != nil {
-			fmt.Fprintf(stderr, "gf-jq: %v\n", err)
+			fmt.Fprintf(stderr, "gf-jq: %s: value %d: %v\n", name, n, err)
 			exitCode = 1
 			continue
 		}
 
 		for _, result := range results {
-			outputJSON(result, opts, stdout)
+			if err := writeResult(stdout, result, opts); err != nil {
+				fmt.Fprintf(stderr, "gf-jq: write error: %v\n", err)
+				return 1
+			}
 		}
 	}
 }
@@ -342,8 +372,7 @@ func processReader(r io.Reader, stages [][]token, opts outputOptions, stdout, st
 // decodeErrorKind tells malformed input apart from a failure to read it
 func decodeErrorKind(err error) string {
 	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.As(err, &syntaxErr) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return "invalid JSON"
 	}
 	return "read error"
@@ -376,9 +405,13 @@ func applyStage(data any, tokens []token) ([]any, error) {
 			case tokenDot:
 				next = append(next, current)
 			case tokenKey:
+				if current == nil { // like jq, so that a missing parent reads as null
+					next = append(next, nil)
+					continue
+				}
 				obj, ok := current.(map[string]any)
 				if !ok {
-					return nil, fmt.Errorf("cannot index %T with key %q", current, tok.key)
+					return nil, fmt.Errorf("cannot index %s with key %q", typeName(current), tok.key)
 				}
 				val, exists := obj[tok.key]
 				if !exists {
@@ -387,9 +420,13 @@ func applyStage(data any, tokens []token) ([]any, error) {
 					next = append(next, val)
 				}
 			case tokenIndex:
+				if current == nil { // as for tokenKey
+					next = append(next, nil)
+					continue
+				}
 				arr, ok := current.([]any)
 				if !ok {
-					return nil, fmt.Errorf("cannot index %T with number", current)
+					return nil, fmt.Errorf("cannot index %s with number", typeName(current))
 				}
 				idx := tok.index
 				if idx < 0 {
@@ -414,7 +451,7 @@ func applyStage(data any, tokens []token) ([]any, error) {
 						next = append(next, v[k])
 					}
 				default:
-					return nil, fmt.Errorf("cannot iterate over %T", current)
+					return nil, fmt.Errorf("cannot iterate over %s", typeName(current))
 				}
 			case tokenFunc:
 				val, err := applyFunc(tok.key, current)
@@ -441,23 +478,19 @@ func applyStage(data any, tokens []token) ([]any, error) {
 func applyFunc(name string, data any) (any, error) {
 	switch name {
 	case "length":
-		if data == nil {
-			return float64(0), nil
-		}
 		switch v := data.(type) {
+		case nil:
+			return intNumber(0), nil
 		case []any:
-			return float64(len(v)), nil
+			return intNumber(len(v)), nil
 		case map[string]any:
-			return float64(len(v)), nil
+			return intNumber(len(v)), nil
 		case string:
-			return float64(utf8.RuneCountInString(v)), nil
-		case float64:
-			if v < 0 {
-				return -v, nil
-			}
-			return v, nil
+			return intNumber(utf8.RuneCountInString(v)), nil
+		case json.Number: // the length of a number is its absolute value
+			return json.Number(strings.TrimPrefix(v.String(), "-")), nil
 		default:
-			return nil, fmt.Errorf("cannot get length of %T", data)
+			return nil, fmt.Errorf("cannot get length of %s", typeName(data))
 		}
 	case "keys":
 		switch v := data.(type) {
@@ -475,14 +508,11 @@ func applyFunc(name string, data any) (any, error) {
 		case []any:
 			result := make([]any, len(v))
 			for i := range v {
-				result[i] = float64(i)
+				result[i] = intNumber(i)
 			}
 			return result, nil
 		default:
-			if data == nil {
-				return nil, fmt.Errorf("cannot get keys of null")
-			}
-			return nil, fmt.Errorf("cannot get keys of %T", data)
+			return nil, fmt.Errorf("cannot get keys of %s", typeName(data))
 		}
 	case "values":
 		switch v := data.(type) {
@@ -501,13 +531,34 @@ func applyFunc(name string, data any) (any, error) {
 			// values of an array is the array itself
 			return v, nil
 		default:
-			if data == nil {
-				return nil, fmt.Errorf("cannot get values of null")
-			}
-			return nil, fmt.Errorf("cannot get values of %T", data)
+			return nil, fmt.Errorf("cannot get values of %s", typeName(data))
 		}
 	default:
 		return nil, fmt.Errorf("unknown function: %s", name)
+	}
+}
+
+func intNumber(n int) json.Number {
+	return json.Number(strconv.Itoa(n))
+}
+
+// typeName returns the JSON name of a value's type, for error messages
+func typeName(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case json.Number:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	default:
+		return fmt.Sprintf("%T", v)
 	}
 }
 
@@ -570,43 +621,17 @@ func compareValues(left any, op string, right any) (bool, error) {
 	}
 
 	// Numeric comparison
-	lNum, lOk := toFloat64(left)
-	rNum, rOk := toFloat64(right)
+	lNum, lOk := left.(json.Number)
+	rNum, rOk := right.(json.Number)
 	if lOk && rOk {
-		switch op {
-		case "==":
-			return lNum == rNum, nil
-		case "!=":
-			return lNum != rNum, nil
-		case ">":
-			return lNum > rNum, nil
-		case "<":
-			return lNum < rNum, nil
-		case ">=":
-			return lNum >= rNum, nil
-		case "<=":
-			return lNum <= rNum, nil
-		}
+		return matchesOrder(compareNumbers(lNum, rNum), op), nil
 	}
 
 	// String comparison
 	lStr, lSok := left.(string)
 	rStr, rSok := right.(string)
 	if lSok && rSok {
-		switch op {
-		case "==":
-			return lStr == rStr, nil
-		case "!=":
-			return lStr != rStr, nil
-		case ">":
-			return lStr > rStr, nil
-		case "<":
-			return lStr < rStr, nil
-		case ">=":
-			return lStr >= rStr, nil
-		case "<=":
-			return lStr <= rStr, nil
-		}
+		return matchesOrder(strings.Compare(lStr, rStr), op), nil
 	}
 
 	// Bool comparison (== and != only)
@@ -634,47 +659,51 @@ func compareValues(left any, op string, right any) (bool, error) {
 	}
 }
 
-func toFloat64(v any) (float64, bool) {
-	switch n := v.(type) {
-	case float64:
-		return n, true
-	case int:
-		return float64(n), true
+// matchesOrder reports whether op holds for a comparison result (negative, zero or positive)
+func matchesOrder(order int, op string) bool {
+	switch op {
+	case "==":
+		return order == 0
+	case "!=":
+		return order != 0
+	case ">":
+		return order > 0
+	case "<":
+		return order < 0
+	case ">=":
+		return order >= 0
+	case "<=":
+		return order <= 0
 	default:
-		return 0, false
+		return false
 	}
 }
 
-func outputJSON(v any, opts outputOptions, w io.Writer) {
-	if v == nil {
-		fmt.Fprintln(w, "null")
-		return
+// compareNumbers orders two numbers by value. Two integers compare exactly at any size;
+// a number with a fraction or an exponent compares with float64 precision.
+func compareNumbers(a, b json.Number) int {
+	aInt, aOk := new(big.Int).SetString(a.String(), 10)
+	bInt, bOk := new(big.Int).SetString(b.String(), 10)
+	if aOk && bOk {
+		return aInt.Cmp(bInt)
 	}
+	// The only possible error is a value out of range, which comes back as an infinity and still orders correctly.
+	aFloat, _ := a.Float64()
+	bFloat, _ := b.Float64()
+	return cmp.Compare(aFloat, bFloat)
+}
 
-	switch val := v.(type) {
-	case string:
-		if opts.raw {
-			fmt.Fprintln(w, val)
-			return
-		}
-		data, _ := json.Marshal(val)
-		fmt.Fprintln(w, string(data))
-	case float64:
-		// Output integers without decimal point
-		if val == float64(int64(val)) {
-			fmt.Fprintln(w, strconv.FormatInt(int64(val), 10))
-		} else {
-			fmt.Fprintln(w, strconv.FormatFloat(val, 'f', -1, 64))
-		}
-	case bool:
-		fmt.Fprintln(w, strconv.FormatBool(val))
-	default:
-		if opts.compact {
-			data, _ := json.Marshal(val)
-			fmt.Fprintln(w, string(data))
-			return
-		}
-		data, _ := json.MarshalIndent(val, "", "  ")
-		fmt.Fprintln(w, string(data))
+// writeResult writes one result followed by a newline. All output goes through here, so that
+// a failed write is reported instead of leaving a cut-off file behind a successful exit code.
+func writeResult(w io.Writer, v any, opts outputOptions) error {
+	if s, ok := v.(string); ok && opts.raw {
+		_, err := fmt.Fprintln(w, s)
+		return err
 	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	if !opts.compact {
+		enc.SetIndent("", "  ")
+	}
+	return enc.Encode(v)
 }

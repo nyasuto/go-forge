@@ -297,6 +297,22 @@ banana
 cherry"
 assert_eq "echo words | xargs -n 1 echo | sort" "$expected" "$result"
 
+# ───────────────────────────────────
+echo "--- Test 21: gf-jq -r / -c with JSON Lines ---"
+cat > "$TMPDIR/events.jsonl" << 'EOF'
+{"level":"error","code":"E1","id":9007199254740993}
+{"level":"info","code":"I1","id":2}
+{"level":"error","code":"E1","id":3}
+EOF
+result=$("$GF_JQ" -r 'select(.level == "error") | .code' "$TMPDIR/events.jsonl" | "$GF_SORT" | "$GF_UNIQ" -c)
+result=$(echo "$result" | tr -s ' ' | sed 's/^ //')
+assert_eq "jq -r select | sort | uniq -c" "2 E1" "$result"
+result=$("$GF_JQ" -c 'select(.id > 3)' "$TMPDIR/events.jsonl")
+assert_eq "jq -c keeps one line per value" '{"code":"E1","id":9007199254740993,"level":"error"}' "$result"
+rc=0
+echo '{"broken":' | "$GF_JQ" . > /dev/null 2>&1 || rc=$?
+assert_eq "jq exits with 1 on broken JSON" "1" "$rc"
+
 # ═══════════════════════════════════
 echo ""
 echo "=== Results ==="
